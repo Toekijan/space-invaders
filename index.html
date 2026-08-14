@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="theme-color" content="#000000">
+<title>Space Invaders</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: #000;
+    font-family: 'Courier New', monospace;
+    color: #0f0;
+    overflow: hidden;
+    touch-action: none;
+    overscroll-behavior: none;
+  }
+  #wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    width: 100%;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  #hud {
+    display: flex;
+    justify-content: space-between;
+    width: 100%;
+    max-width: 640px;
+    margin: 0 auto 6px;
+    font-size: clamp(14px, 4vw, 18px);
+    padding: 0 4px;
+  }
+  #canvasWrap {
+    position: relative;
+    width: 100%;
+    max-width: 640px;
+    aspect-ratio: 640 / 480;
+  }
+  canvas {
+    background: #000;
+    border: 2px solid #0f0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+  }
+  #msg {
+    position: absolute;
+    top: 44%;
+    left: 0;
+    right: 0;
+    text-align: center;
+    font-size: clamp(16px, 5vw, 24px);
+    color: #fff;
+    text-shadow: 0 0 8px #0f0;
+    pointer-events: none;
+  }
+  #hint {
+    margin-top: 6px;
+    font-size: 12px;
+    color: #0a0;
+    text-align: center;
+  }
+  #hint.mobile { display: none; }
+
+  /* touch controls */
+  #controls {
+    display: none;
+    width: 100%;
+    max-width: 640px;
+    margin-top: 10px;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+  }
+  #moveBtns {
+    display: flex;
+    gap: 10px;
+  }
+  .ctrl-btn {
+    user-select: none;
+    -webkit-user-select: none;
+    background: rgba(0, 255, 0, 0.08);
+    border: 2px solid #0f0;
+    color: #0f0;
+    border-radius: 12px;
+    font-size: 28px;
+    width: 64px;
+    height: 64px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: 'Courier New', monospace;
+    touch-action: none;
+  }
+  .ctrl-btn:active, .ctrl-btn.active {
+    background: rgba(0, 255, 0, 0.35);
+  }
+  #fireBtn {
+    width: 84px;
+    height: 84px;
+    border-radius: 50%;
+    font-size: 15px;
+  }
+
+  @media (max-width: 700px), (pointer: coarse) {
+    #hint.desktop { display: none; }
+    #hint.mobile { display: block; }
+    #controls { display: flex; }
+  }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="hud">
+    <div>Score: <span id="score">0</span></div>
+    <div>Levens: <span id="lives">3</span></div>
+  </div>
+  <div id="canvasWrap">
+    <canvas id="game" width="640" height="480"></canvas>
+    <div id="msg"></div>
+  </div>
+  <div id="hintDesktop" class="hint desktop">Pijltjestoetsen / A-D om te bewegen, Spatie om te schieten, R om opnieuw te starten</div>
+  <div id="hintMobile" class="hint mobile">Gebruik de knoppen hieronder, of sleep met je vinger over het speelveld</div>
+  <div id="controls">
+    <div id="moveBtns">
+      <div class="ctrl-btn" id="leftBtn">◀</div>
+      <div class="ctrl-btn" id="rightBtn">▶</div>
+    </div>
+    <div class="ctrl-btn" id="fireBtn">VUUR</div>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+const scoreEl = document.getElementById('score');
+const livesEl = document.getElementById('lives');
+const msgEl = document.getElementById('msg');
+
+const keys = {};
+document.addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (e.code === 'Space') e.preventDefault();
+  if (e.code === 'KeyR' && !running) resetGame();
+});
+document.addEventListener('keyup', e => keys[e.code] = false);
+
+// ---- touch / on-screen controls ----
+const touchState = { left: false, right: false, fire: false };
+
+function bindHold(el, key) {
+  const on = ev => { ev.preventDefault(); touchState[key] = true; el.classList.add('active'); };
+  const off = ev => { ev.preventDefault(); touchState[key] = false; el.classList.remove('active'); };
+  el.addEventListener('touchstart', on, { passive: false });
+  el.addEventListener('touchend', off, { passive: false });
+  el.addEventListener('touchcancel', off, { passive: false });
+  el.addEventListener('mousedown', on);
+  el.addEventListener('mouseup', off);
+  el.addEventListener('mouseleave', off);
+}
+bindHold(document.getElementById('leftBtn'), 'left');
+bindHold(document.getElementById('rightBtn'), 'right');
+bindHold(document.getElementById('fireBtn'), 'fire');
+
+// drag-to-move + auto-fire on the canvas itself
+const canvasWrap = document.getElementById('canvasWrap');
+let dragX = null;
+function canvasXToGame(clientX) {
+  const rect = canvas.getBoundingClientRect();
+  return (clientX - rect.left) / rect.width * W;
+}
+canvasWrap.addEventListener('touchstart', e => {
+  e.preventDefault();
+  if (!running) { resetGame(); return; }
+  dragX = canvasXToGame(e.touches[0].clientX);
+  touchState.fire = true;
+}, { passive: false });
+canvasWrap.addEventListener('touchmove', e => {
+  e.preventDefault();
+  dragX = canvasXToGame(e.touches[0].clientX);
+}, { passive: false });
+canvasWrap.addEventListener('touchend', e => {
+  e.preventDefault();
+  dragX = null;
+  touchState.fire = false;
+}, { passive: false });
+
+const player = {
+  w: 40, h: 16,
+  x: W / 2 - 20,
+  y: H - 40,
+  speed: 5,
+  cooldown: 0
+};
+
+let bullets = [];
+let enemyBullets = [];
+let enemies = [];
+let enemyDir = 1;
+let enemySpeed = 1;
+let score = 0;
+let lives = 3;
+let running = true;
+let level = 1;
+
+const ENEMY_ROWS = 4;
+const ENEMY_COLS = 8;
+const ENEMY_W = 32;
+const ENEMY_H = 20;
+const ENEMY_PAD_X = 16;
+const ENEMY_PAD_Y = 16;
+const ENEMY_OFFSET_X = 40;
+const ENEMY_OFFSET_Y = 40;
+
+function createEnemies() {
+  const arr = [];
+  for (let r = 0; r < ENEMY_ROWS; r++) {
+    for (let c = 0; c < ENEMY_COLS; c++) {
+      arr.push({
+        x: ENEMY_OFFSET_X + c * (ENEMY_W + ENEMY_PAD_X),
+        y: ENEMY_OFFSET_Y + r * (ENEMY_H + ENEMY_PAD_Y),
+        w: ENEMY_W,
+        h: ENEMY_H,
+        alive: true,
+        type: r
+      });
+    }
+  }
+  return arr;
+}
+
+function resetGame() {
+  player.x = W / 2 - player.w / 2;
+  bullets = [];
+  enemyBullets = [];
+  enemies = createEnemies();
+  enemyDir = 1;
+  enemySpeed = 1 + (level - 1) * 0.3;
+  score = 0;
+  lives = 3;
+  running = true;
+  msgEl.textContent = '';
+  updateHUD();
+  requestAnimationFrame(loop);
+}
+
+function updateHUD() {
+  scoreEl.textContent = score;
+  livesEl.textContent = lives;
+}
+
+function rectsCollide(a, b) {
+  return a.x < b.x + b.w &&
+         a.x + a.w > b.x &&
+         a.y < b.y + b.h &&
+         a.y + a.h > b.y;
+}
+
+function update() {
+  // player movement (keyboard, buttons, or drag)
+  const movingLeft = keys['ArrowLeft'] || keys['KeyA'] || touchState.left;
+  const movingRight = keys['ArrowRight'] || keys['KeyD'] || touchState.right;
+  if (dragX !== null) {
+    const target = dragX - player.w / 2;
+    if (target < player.x - 2) player.x -= Math.min(player.speed * 1.5, player.x - target);
+    else if (target > player.x + 2) player.x += Math.min(player.speed * 1.5, target - player.x);
+  } else {
+    if (movingLeft) player.x -= player.speed;
+    if (movingRight) player.x += player.speed;
+  }
+  player.x = Math.max(0, Math.min(W - player.w, player.x));
+
+  // shooting
+  if (player.cooldown > 0) player.cooldown--;
+  if ((keys['Space'] || touchState.fire) && player.cooldown === 0) {
+    bullets.push({ x: player.x + player.w / 2 - 2, y: player.y, w: 4, h: 10 });
+    player.cooldown = 15;
+  }
+
+  // move bullets
+  bullets.forEach(b => b.y -= 8);
+  bullets = bullets.filter(b => b.y + b.h > 0);
+
+  enemyBullets.forEach(b => b.y += 5);
+  enemyBullets = enemyBullets.filter(b => b.y < H);
+
+  // move enemies
+  const alive = enemies.filter(e => e.alive);
+  let hitEdge = false;
+  for (const e of alive) {
+    e.x += enemySpeed * enemyDir;
+    if (e.x <= 0 || e.x + e.w >= W) hitEdge = true;
+  }
+  if (hitEdge) {
+    enemyDir *= -1;
+    for (const e of alive) e.y += 16;
+  }
+
+  // enemy reaches player or bottom -> game over
+  for (const e of alive) {
+    if (e.y + e.h >= player.y) {
+      endGame(false);
+      return;
+    }
+  }
+
+  // random enemy shooting
+  if (alive.length > 0 && Math.random() < 0.02 + level * 0.005) {
+    const shooter = alive[Math.floor(Math.random() * alive.length)];
+    enemyBullets.push({ x: shooter.x + shooter.w / 2 - 2, y: shooter.y + shooter.h, w: 4, h: 10 });
+  }
+
+  // bullet vs enemy collisions
+  for (const b of bullets) {
+    for (const e of alive) {
+      if (e.alive && rectsCollide(b, e)) {
+        e.alive = false;
+        b.hit = true;
+        score += (4 - e.type) * 10;
+      }
+    }
+  }
+  bullets = bullets.filter(b => !b.hit);
+
+  // enemy bullet vs player
+  for (const b of enemyBullets) {
+    if (rectsCollide(b, player)) {
+      b.hit = true;
+      lives--;
+      updateHUD();
+      if (lives <= 0) {
+        endGame(false);
+        return;
+      }
+    }
+  }
+  enemyBullets = enemyBullets.filter(b => !b.hit);
+
+  // win condition
+  if (enemies.every(e => !e.alive)) {
+    level++;
+    enemies = createEnemies();
+    enemySpeed = 1 + (level - 1) * 0.3;
+    bullets = [];
+    enemyBullets = [];
+  }
+
+  updateHUD();
+}
+
+function endGame(won) {
+  running = false;
+  msgEl.textContent = (won ? 'GEWONNEN!' : 'GAME OVER') + ' - Tik of druk op R';
+}
+
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+
+  // player
+  ctx.fillStyle = '#0f0';
+  ctx.fillRect(player.x, player.y, player.w, player.h);
+  ctx.fillRect(player.x + player.w / 2 - 3, player.y - 8, 6, 8);
+
+  // bullets
+  ctx.fillStyle = '#fff';
+  bullets.forEach(b => ctx.fillRect(b.x, b.y, b.w, b.h));
+
+  ctx.fillStyle = '#f33';
+  enemyBullets.forEach(b => ctx.fillRect(b.x, b.y, b.w, b.h));
+
+  // enemies
+  const colors = ['#f0f', '#0ff', '#ff0', '#f80'];
+  enemies.forEach(e => {
+    if (!e.alive) return;
+    ctx.fillStyle = colors[e.type % colors.length];
+    ctx.fillRect(e.x, e.y, e.w, e.h);
+  });
+
+  ctx.fillStyle = '#0a0';
+  ctx.font = '14px monospace';
+  ctx.fillText('Level ' + level, 10, H - 10);
+}
+
+function loop() {
+  if (!running) return;
+  update();
+  draw();
+  if (running) requestAnimationFrame(loop);
+}
+
+resetGame();
+</script>
+</body>
+</html>
