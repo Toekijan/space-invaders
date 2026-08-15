@@ -132,14 +132,42 @@ fileInput.addEventListener('change', () => {
   if (fileInput.files[0]) handleFile(fileInput.files[0]);
 });
 
+function isHeic(file) {
+  const type = (file.type || '').toLowerCase();
+  const name = (file.name || '').toLowerCase();
+  return type === 'image/heic' || type === 'image/heif' ||
+    name.endsWith('.heic') || name.endsWith('.heif');
+}
+
 function handleFile(file) {
-  if (!file.type.startsWith('image/')) {
+  if (!file.type.startsWith('image/') && !isHeic(file)) {
     alert('Kies een afbeeldingsbestand (JPG/PNG/HEIC).');
     return;
   }
   state.file = file;
   fileNameEl.textContent = file.name;
   generateBtn.disabled = false;
+}
+
+// ---------------------------------------------------------------------
+// HEIC/HEIF conversion (iPhone panorama's zijn standaard HEIC; geen browser
+// behalve Safari kan dit native decoderen, dus we converteren client-side).
+// ---------------------------------------------------------------------
+let heic2anyPromise = null;
+function getHeic2any() {
+  if (!heic2anyPromise) {
+    heic2anyPromise = import('https://cdn.jsdelivr.net/npm/heic2any/+esm').then(m => m.default || m);
+  }
+  return heic2anyPromise;
+}
+
+async function ensureBrowserCompatible(file) {
+  if (!isHeic(file)) return file;
+  showLoading('HEIC-foto converteren...');
+  const heic2any = await getHeic2any();
+  const result = await heic2any({ blob: file, toType: 'image/jpeg', quality: 0.92 });
+  const blob = Array.isArray(result) ? result[0] : result;
+  return new File([blob], file.name.replace(/\.hei[cf]$/i, '.jpg'), { type: 'image/jpeg' });
 }
 
 // ---------------------------------------------------------------------
@@ -410,7 +438,8 @@ generateBtn.addEventListener('click', async () => {
   generateBtn.disabled = true;
   showLoading('Foto laden...');
   try {
-    const img = await loadImage(state.file);
+    const workingFile = await ensureBrowserCompatible(state.file);
+    const img = await loadImage(workingFile);
     state.colorCanvas = drawToCanvas(img, 4096);
 
     showLoading('Diepte-AI wordt voorbereid...');
